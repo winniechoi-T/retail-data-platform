@@ -1,0 +1,122 @@
+-- Q1. Monthly revenue and change from the previous month
+with monthly as (
+    select
+        date_trunc('month', d.full_date)::date as month,
+        sum(f.net_revenue) as revenue
+    from analytics.fact_order_items as f
+    join analytics.dim_date as d on f.order_date_key = d.date_key
+    where f.is_revenue
+    group by 1
+)
+select
+    month,
+    revenue,
+    lag(revenue) over (order by month) as prev_month_revenue,
+    round(
+        100.0 * (revenue - lag(revenue) over (order by month))
+        / nullif(lag(revenue) over (order by month), 0), 1
+    ) as pct_change
+from monthly
+order by month;
+-- Interpretation: (Monthly revenue fluctuated throughout the year, reaching its highest point in October before declining in November and December. December recorded a 97.4% decrease compared with November.)
+
+
+-- Q2. Top 5 products by revenue within each category
+with product_revenue as (
+    select
+        p.product_key,
+        p.category_name,
+        p.product_name,
+        sum(f.net_revenue) as revenue
+    from analytics.fact_order_items as f
+    join analytics.dim_product as p on f.product_key = p.product_key
+    where f.is_revenue
+    group by 1, 2, 3
+),
+ranked as (
+    select
+        *,
+        rank() over (partition by category_name order by revenue desc) as rnk
+    from product_revenue
+)
+select category_name, rnk, product_name, revenue
+from ranked
+where rnk <= 5
+order by category_name, rnk;
+-- Interpretation: ( The query identifies the top five products with the highest revenue in each product category. The products are ranked from 1 to 5 based on their revenue within their respective categories. This makes it possible to identify and compare the best-performing products across all categories.)
+
+
+-- Q3. Customer lifetime value and tier (Gold, Silver, Bronze)
+with ltv as (
+    select
+        c.customer_key,
+        c.first_name,
+        c.last_name,
+        coalesce(sum(f.net_revenue) filter (where f.is_revenue), 0) as lifetime_value
+    from analytics.dim_customer as c
+    left join analytics.fact_order_items as f on c.customer_key = f.customer_key
+    group by 1, 2, 3
+)
+select
+    customer_key,
+    first_name,
+    last_name,
+    lifetime_value,
+    case ntile(3) over (order by lifetime_value desc)
+        when 1 then 'Gold'
+        when 2 then 'Silver'
+        else 'Bronze'
+    end as tier
+from ltv
+order by lifetime_value desc;
+-- Interpretation: (The analysis identifies 300 customers segmented into three tiers (Gold, Silver, and Bronze) based on their lifetime value. Each tier contains 100 customers, with Gold representing the highest-value customers, Silver the middle-value customers, and Bronze the lowest-value customers. This segmentation helps the business identify its most valuable customers and develop targeted marketing, loyalty, and customer retention strategies to increase revenue.)
+
+
+-- Q4. Payment success rate by payment method
+select
+    payment_method,
+    count(*) as attempts,
+    count(*) filter (where payment_status = 'successful') as successful,
+    round(
+        100.0 * count(*) filter (where payment_status = 'successful') / count(*), 1
+    ) as success_rate_pct
+from analytics.fact_payments
+group by payment_method
+order by success_rate_pct desc;
+-- Interpretation: (The analysis shows that pay_on_delivery and bank_transfer have the highest success rates (79.6% and 79.4% respectively), while card payments have the lowest success rate (75.3%).)
+
+
+-- Q5. New vs returning customers each month
+with customer_months as (
+    select
+        f.customer_key,
+        date_trunc('month', d.full_date)::date as month
+    from analytics.fact_order_items as f
+    join analytics.dim_date as d on f.order_date_key = d.date_key
+    group by 1, 2
+),
+first_month as (
+    select customer_key, min(month) as first_month
+    from customer_months
+    group by 1
+)
+select
+    cm.month,
+    count(*) filter (where cm.month = fm.first_month) as new_customers,
+    count(*) filter (where cm.month > fm.first_month) as returning_customers
+from customer_months as cm
+join first_month as fm on cm.customer_key = fm.customer_key
+group by cm.month
+order by cm.month;
+
+
+-- Q1 Interpretation: Monthly revenue grew from about 3.2M in February to a peak of 8.9M in October (+17.6%); the 28.8% drop in November is misleading because the source data only runs to 23 November, so the month is incomplete.
+
+-- Q2 Interpretation: Smart Watch (4.39M, Electronics) is the best-selling product overall, and category leaders range from 4.39M down to 579K for Paperback Novel in Books & Stationery, with Electronics' leader earning about 1.7 times its runner-up (Bluetooth Speaker).
+
+-- Q3 Interpretation: Lifetime value ranges from 0 to 639K: Gold customers (top 100) each have at least 237K, Silver covers about 133K to 235K, Bronze is below 133K, and 4 customers have no revenue at all; the top customer, Adebayo Abubakar, includes orders placed under his merged duplicate ID.
+
+-- Q4 Interpretation: Success rates sit in a narrow 75-80% band, with pay_on_delivery (79.5%) and bank_transfer (79.4%) highest and card lowest (75.0%); pending and refunded attempts count as not successful.
+
+-- Q5 Interpretation: New customers fall from 55 in February to 11 in November while returning customers rise to 108 in October, so returning customers have outnumbered new ones since April and drive most of the growth.
+
